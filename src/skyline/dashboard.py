@@ -1,9 +1,11 @@
 """Streamlit console for the Skyline API."""
 
+import base64
 from typing import Any
 
 import httpx
 import streamlit as st
+from streamlit.components.v1 import html
 
 from skyline.catalog import AREAS
 from skyline.core.config import get_settings
@@ -96,6 +98,83 @@ def advisor_page() -> None:
         st.rerun()
 
 
+def playback_button(text: str) -> None:
+    """Let the browser read the advisor response aloud."""
+    encoded = base64.b64encode(text.encode()).decode("ascii")
+    html(
+        f"""<button id="play" style="padding:8px 14px;cursor:pointer">Play response aloud</button>
+        <script>
+        document.getElementById('play').onclick = () => {{
+          const bytes = Uint8Array.from(atob('{encoded}'), c => c.charCodeAt(0));
+          const text = new TextDecoder().decode(bytes);
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+        }};
+        </script>""",
+        height=45,
+    )
+
+
+def voice_page(provider_mode: str) -> None:
+    st.subheader("Voice demo")
+    st.caption("Try a browser conversation. This does not place or receive a Twilio call.")
+    if not st.session_state.get("voice_active", False):
+        if st.button("Start voice session"):
+            st.session_state["voice_active"] = True
+            st.session_state["voice_messages"] = []
+            st.session_state.pop("voice_session", None)
+            st.session_state.pop("voice_summary", None)
+            st.session_state["voice_draft"] = ""
+            st.rerun()
+        if summary := st.session_state.get("voice_summary"):
+            st.success("Session ended.")
+            st.write(summary)
+        return
+
+    if provider_mode == "live":
+        recording = st.audio_input("Record a message")
+        if recording and st.button("Transcribe recording"):
+            result = api("POST", "/api/voice/transcribe", content=recording.getvalue())
+            if result is not None:
+                st.session_state["voice_draft"] = result["text"]
+    else:
+        st.info("Mock mode uses typed messages. Recording transcription requires live speech.")
+
+    messages = st.session_state.setdefault("voice_messages", [])
+    for message in messages:
+        with st.chat_message(message["role"]):
+            st.write(message["text"])
+    if messages and messages[-1]["role"] == "assistant":
+        playback_button(messages[-1]["text"])
+        st.caption("Playback uses your browser's available speech voices.")
+
+    with st.form("voice_message_form", clear_on_submit=True):
+        message = st.text_input("Caller message", key="voice_draft")
+        send = st.form_submit_button("Send message")
+    if send and message.strip():
+        result = api(
+            "POST",
+            "/api/advisor",
+            json={"text": message, "session_id": st.session_state.get("voice_session")},
+        )
+        if result:
+            st.session_state["voice_session"] = result["session_id"]
+            messages.extend(
+                [{"role": "user", "text": message}, {"role": "assistant", "text": result["text"]}]
+            )
+            st.rerun()
+    if st.button("End voice session"):
+        session = st.session_state.get("voice_session")
+        if session and api("POST", f"/api/advisor/{session}/end") is None:
+            return
+        if session:
+            calls = api("GET", "/api/calls") or []
+            record = next((call for call in calls if call["id"] == session), None)
+            st.session_state["voice_summary"] = record["summary"] if record else "Session ended."
+        st.session_state["voice_active"] = False
+        st.rerun()
+
+
 def viewing_page() -> None:
     st.subheader("Viewing requests")
     with st.form("viewing"):
@@ -167,8 +246,8 @@ def main() -> None:
         f"Provider mode {status['providers']} · Storage {status['storage']} · "
         f"Search {status['search']} · Synthetic inventory"
     )
-    overview, search, advisor, viewings, operations = st.tabs(
-        ["Overview", "Property search", "Advisor", "Viewings", "Operations"]
+    overview, search, advisor, voice, viewings, operations = st.tabs(
+        ["Overview", "Property search", "Advisor", "Voice demo", "Viewings", "Operations"]
     )
     with overview:
         st.write("Search properties, chat with the advisor, and manage viewing requests.")
@@ -183,6 +262,8 @@ def main() -> None:
         search_page()
     with advisor:
         advisor_page()
+    with voice:
+        voice_page(status["providers"])
     with viewings:
         viewing_page()
     with operations:

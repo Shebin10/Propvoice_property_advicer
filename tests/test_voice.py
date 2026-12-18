@@ -1,7 +1,11 @@
 import struct
+from typing import Any
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
+import skyline.voice as voice
+from skyline.core.config import Settings
 from skyline.main import app
 from skyline.providers.live import Pcm24ToMulaw8, mulaw_to_pcm, pcm_to_mulaw
 
@@ -33,3 +37,19 @@ def test_simulated_media_stream() -> None:
         socket.send_json({"event": "stop"})
     assert "transcript" in events
     assert "clear" in events
+
+
+def test_browser_recording_transcription(monkeypatch: Any) -> None:
+    settings = Settings(provider_mode="live", openai_api_key=SecretStr("example"))
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+
+    async def transcribe(key: str, audio: bytes) -> str:
+        assert key == "example"
+        assert audio[8:12] == b"WAVE"
+        return "Find a home"
+
+    monkeypatch.setattr(voice, "transcribe_wav", transcribe)
+    with TestClient(app) as client:
+        response = client.post("/api/voice/transcribe", content=b"RIFF0000WAVEdata")
+        assert response.json() == {"text": "Find a home"}
+        assert client.post("/api/voice/transcribe", content=b"invalid").status_code == 400

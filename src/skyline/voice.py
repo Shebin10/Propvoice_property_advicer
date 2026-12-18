@@ -9,7 +9,8 @@ from time import perf_counter
 from uuid import uuid4
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
 from skyline.agent import Advisor, Message
@@ -25,10 +26,29 @@ from skyline.providers.live import (
     StreamingTTS,
     WhisperSTT,
     media_payload,
+    transcribe_wav,
 )
 from skyline.services import elapsed_ms
 
 router = APIRouter()
+
+
+@router.post("/api/voice/transcribe")
+async def transcribe_recording(request: Request) -> dict[str, str]:
+    """Transcribe a WAV recording when live speech is configured."""
+    settings = get_settings()
+    key = settings.openai_api_key.get_secret_value()
+    if settings.provider_mode != "live" or not key:
+        raise HTTPException(503, "Recording transcription requires live speech configuration.")
+    audio = await request.body()
+    if len(audio) > 20_000_000 or not (audio[:4] == b"RIFF" and audio[8:12] == b"WAVE"):
+        raise HTTPException(400, "Please provide a WAV recording under 20 MB.")
+    try:
+        return {"text": await transcribe_wav(key, audio)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Speech transcription is unavailable.") from exc
+
+
 SMALL = (
     "zero",
     "one",

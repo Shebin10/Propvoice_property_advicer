@@ -25,3 +25,17 @@ def test_dashboard_uses_application_api(monkeypatch: Any) -> None:
         )
         assert not dashboard.exception
         assert any("SKY-" in caption.value for caption in dashboard.caption)
+        start = next(button for button in dashboard.button if button.label == "Start voice session")
+        start.click().run(timeout=30)
+        assert not dashboard.exception
+        next(field for field in dashboard.text_input if field.label == "Caller message").set_value(
+            "Two bedroom apartment in JVC for rent"
+        )
+        next(button for button in dashboard.button if button.label == "Send message").click().run(
+            timeout=30
+        )
+        assert not dashboard.exception
+        end = next(button for button in dashboard.button if button.label == "End voice session")
+        end.click().run(timeout=30)
+        assert not dashboard.exception
+        assert any("Session ended" in message.value for message in dashboard.success)

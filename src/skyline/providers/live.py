@@ -147,15 +147,7 @@ class WhisperSTT:
             wav.setsampwidth(2)
             wav.setframerate(8000)
             wav.writeframes(mulaw_to_pcm(data))
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                "https://api.openai.com/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {self.key}"},
-                data={"model": "whisper-1", "language": "en"},
-                files={"file": ("speech.wav", buffer.getvalue(), "audio/wav")},
-            )
-            response.raise_for_status()
-            return str(response.json()["text"]).strip()
+        return await transcribe_wav(self.key, buffer.getvalue())
 
     async def events(self, audio: AsyncIterator[bytes]) -> AsyncIterator[SpeechEvent]:
         frames = bytearray()
@@ -179,6 +171,19 @@ class WhisperSTT:
             text = await self._transcribe(bytes(frames))
             if text:
                 yield SpeechEvent("final", text)
+
+
+async def transcribe_wav(key: str, audio: bytes) -> str:
+    """Transcribe a browser recording in WAV format."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            "https://api.openai.com/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {key}"},
+            data={"model": "whisper-1", "language": "en"},
+            files={"file": ("speech.wav", audio, "audio/wav")},
+        )
+        response.raise_for_status()
+        return str(response.json()["text"]).strip()
 
 
 class FallbackSTT:

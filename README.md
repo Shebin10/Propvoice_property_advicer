@@ -40,6 +40,18 @@ Request a viewing and follow the prompts. The Viewings tab can also book,
 reschedule or cancel a request. Operations shows conversations and leads.
 All inventory is synthetic. The agency is fictional.
 
+## Voice demo
+
+Open **Voice demo**, select **Start voice session**, and type a caller message.
+Select **Play response aloud** to hear the reply using your browser's speech
+voices. End the session to see its summary in the console and Operations.
+
+In live provider mode with an OpenAI API key, the tab also offers a microphone
+recorder. Selecting **Transcribe recording** sends the recording to OpenAI.
+Review the text before sending it to the advisor. Provider usage may incur costs.
+Mock mode does not transcribe microphone recordings. The browser demo does not
+place or receive Twilio calls.
+
 ## Configuration
 
 The application reads environment variables and the local `.env` file.
