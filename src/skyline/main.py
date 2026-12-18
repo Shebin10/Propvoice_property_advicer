@@ -19,6 +19,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Skyline Properties Dubai Voice Agent", lifespan=lifespan)
 
 
+@app.get("/", tags=["health"])
+async def root() -> dict[str, str]:
+    return {"service": "Skyline Properties Dubai Voice Agent", "status": "ok"}
+
+
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok"}

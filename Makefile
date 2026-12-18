@@ -15,7 +15,7 @@ test:
 check: lint typecheck test
 
 run:
-	uv run uvicorn skyline.main:app --reload --app-dir src
+	uv run uvicorn skyline.main:app --reload --reload-dir src --app-dir src
 
 seed:
 	uv run python -m skyline.cli seed
