@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test check run seed ingest eval
+.PHONY: install lint typecheck test check run ui seed ingest eval
 
 install:
 	uv sync --all-groups
@@ -16,6 +16,9 @@ check: lint typecheck test
 
 run:
 	uv run uvicorn skyline.main:app --reload --reload-dir src --app-dir src
+
+ui:
+	uv run streamlit run src/skyline/dashboard.py --server.address 127.0.0.1 --server.port 8501
 
 seed:
 	uv run python -m skyline.cli seed
