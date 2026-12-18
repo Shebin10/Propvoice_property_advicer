@@ -1,10 +1,10 @@
-.PHONY: install lint typecheck test check run ui seed ingest eval
+.PHONY: install lint typecheck test check start run ui seed ingest eval
 
 install:
 	uv sync --all-groups
 
 lint:
-	uv run ruff check src tests
+	uv run ruff check src tests migrations
 
 typecheck:
 	uv run mypy src
@@ -13,6 +13,9 @@ test:
 	uv run pytest
 
 check: lint typecheck test
+
+start:
+	uv run python -m skyline.launch
 
 run:
 	uv run uvicorn skyline.main:app --reload --reload-dir src --app-dir src

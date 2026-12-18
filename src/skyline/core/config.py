@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     qdrant_url: str = "http://localhost:6333"
     provider_mode: Literal["mock", "live"] = "mock"
+    storage_mode: Literal["memory", "postgres"] = "memory"
+    search_mode: Literal["memory", "qdrant"] = "memory"
+    session_mode: Literal["memory", "redis"] = "memory"
+    api_url: str = "http://127.0.0.1:8000"
+    data_dir: str = "data"
     twilio_account_sid: str = ""
     twilio_auth_token: SecretStr = SecretStr("")
     twilio_phone_number: str = ""
@@ -25,6 +30,10 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr = SecretStr("")
     openai_api_key: SecretStr = SecretStr("")
     elevenlabs_api_key: SecretStr = SecretStr("")
+    cohere_api_key: SecretStr = SecretStr("")
+    embedding_model: str = "text-embedding-3-small"
+    chat_model: str = "gpt-4o-mini"
+    tts_model: str = "gpt-4o-mini-tts"
 
 
 @lru_cache

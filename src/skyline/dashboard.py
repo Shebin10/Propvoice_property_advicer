@@ -1,320 +1,218 @@
-"""Streamlit user interface for the offline Skyline product preview."""
+"""Streamlit console for the Skyline API."""
 
-from __future__ import annotations
+from typing import Any
 
-import re
-from dataclasses import dataclass
-
+import httpx
 import streamlit as st
 
-
-@dataclass(frozen=True)
-class DemoListing:
-    """Clearly synthetic listing used only to make the UI preview interactive."""
-
-    reference: str
-    title: str
-    area: str
-    transaction: str
-    bedrooms: int
-    price_aed: int
-    period: str
-    description: str
-    features: tuple[str, ...]
+from skyline.catalog import AREAS
+from skyline.core.config import get_settings
 
 
-DEMO_LISTINGS = (
-    DemoListing(
-        "DEMO-101",
-        "Marina view apartment",
-        "Dubai Marina",
-        "Rent",
-        2,
-        145_000,
-        "year",
-        "Bright apartment near the marina promenade and public transport.",
-        ("Sea view", "Balcony", "Pool", "Metro nearby"),
-    ),
-    DemoListing(
-        "DEMO-102",
-        "JVC garden residence",
-        "JVC",
-        "Rent",
-        2,
-        108_000,
-        "year",
-        "Quiet mid-rise home close to neighborhood parks and everyday shops.",
-        ("Community garden", "Pool", "Parking", "Pet friendly"),
-    ),
-    DemoListing(
-        "DEMO-103",
-        "Downtown skyline suite",
-        "Downtown Dubai",
-        "Rent",
-        1,
-        125_000,
-        "year",
-        "Furnished apartment with city views a short drive from the boulevard.",
-        ("Furnished", "Gym", "Concierge"),
-    ),
-    DemoListing(
-        "DEMO-104",
-        "Business Bay canal home",
-        "Business Bay",
-        "Rent",
-        2,
-        139_000,
-        "year",
-        "Modern apartment overlooking the canal, with shops in the building.",
-        ("Canal view", "Gym", "Pool", "Parking"),
-    ),
-    DemoListing(
-        "DEMO-105",
-        "Dubai Hills family villa",
-        "Dubai Hills",
-        "Buy",
-        3,
-        3_250_000,
-        "total",
-        "Family-sized villa near parks and community facilities.",
-        ("Garden", "Community pool", "Parking", "Near park"),
-    ),
-    DemoListing(
-        "DEMO-106",
-        "JLT furnished apartment",
-        "JLT",
-        "Rent",
-        1,
-        92_000,
-        "year",
-        "Furnished home near restaurants, lakeside paths, and metro stations.",
-        ("Furnished", "Metro nearby", "Lake view"),
-    ),
-    DemoListing(
-        "DEMO-107",
-        "Palm Jumeirah residence",
-        "Palm Jumeirah",
-        "Buy",
-        2,
-        4_100_000,
-        "total",
-        "Illustrative two-bedroom residence with a waterfront outlook.",
-        ("Sea view", "Beach access", "Pool", "Gym"),
-    ),
-    DemoListing(
-        "DEMO-108",
-        "Arabian Ranches townhouse",
-        "Arabian Ranches",
-        "Buy",
-        3,
-        2_650_000,
-        "total",
-        "Townhouse-style family home near community green spaces.",
-        ("Garden", "Community pool", "Parking", "Pet friendly"),
-    ),
-)
-
-AREA_ALIASES = {
-    "dubai marina": ("dubai marina", "marina"),
-    "jvc": ("jvc", "jumeirah village circle"),
-    "downtown dubai": ("downtown", "downtown dubai"),
-    "business bay": ("business bay",),
-    "dubai hills": ("dubai hills", "hills estate"),
-    "jlt": ("jlt", "jumeirah lakes towers"),
-    "palm jumeirah": ("palm jumeirah", "the palm"),
-    "arabian ranches": ("arabian ranches", "the ranches"),
-}
+def api(method: str, path: str, **kwargs: Any) -> Any:
+    """Call the application API from the interactive UI."""
+    try:
+        response = httpx.request(
+            method, get_settings().api_url.rstrip("/") + path, timeout=30, **kwargs
+        )
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        st.error(f"Could not reach the Skyline API. Start it on port 8000. ({type(exc).__name__})")
+        return None
 
 
-def _format_aed(amount: int) -> str:
-    return f"AED {amount:,.0f}"
-
-
-def _listing_matches(
-    listing: DemoListing,
-    area: str,
-    transaction: str,
-    bedrooms: int,
-    budget: int,
-) -> bool:
-    return (
-        (area == "All areas" or listing.area == area)
-        and (transaction == "Any" or listing.transaction == transaction)
-        and (bedrooms == 0 or listing.bedrooms == bedrooms)
-        and (budget <= 0 or listing.price_aed <= budget)
-    )
-
-
-def _parse_demo_request(message: str) -> tuple[str | None, str, int | None, int | None]:
-    """Extract a few obvious search fields for the explicitly mocked chat preview."""
-    normalized = message.casefold()
-    area: str | None = None
-    for canonical, aliases in AREA_ALIASES.items():
-        if any(alias in normalized for alias in aliases):
-            area = canonical
-            break
-
-    bed_match = re.search(r"\b(one|two|three|four|1|2|3|4)\s*[- ]?bed(?:room)?s?\b", normalized)
-    bed_words = {"one": 1, "two": 2, "three": 3, "four": 4}
-    bedrooms = None
-    if bed_match:
-        token = bed_match.group(1)
-        bedrooms = bed_words.get(token, int(token) if token.isdigit() else None)
-
-    transaction = "Buy" if re.search(r"\b(buy|buying|sale|purchase)\b", normalized) else "Rent"
-    budget_pattern = (
-        r"\b(?:under|below|up to|max(?:imum)?|budget(?: of)?)\s+"
-        r"aed?\s*([\d,.]+)\s*(k|m|thousand|million)?"
-    )
-    budget_match = re.search(budget_pattern, normalized)
-    budget = None
-    if budget_match:
-        number = float(budget_match.group(1).replace(",", ""))
-        scale = (budget_match.group(2) or "").lower()
-        if scale in {"k", "thousand"}:
-            number *= 1_000
-        elif scale in {"m", "million"}:
-            number *= 1_000_000
-        budget = int(number)
-    return area, transaction, bedrooms, budget
-
-
-def _render_listing(listing: DemoListing) -> None:
+def listing_card(item: dict[str, Any]) -> None:
     with st.container(border=True):
-        st.subheader(listing.title)
+        st.subheader(item["title"])
+        period = " / year" if item["transaction"] == "rent" else ""
+        st.markdown(f"**AED {item['price_aed']:,}{period}**")
         st.caption(
-            f"{listing.area} · {listing.bedrooms} bedroom · Synthetic sample {listing.reference}"
+            f"{item['id']} · {item['area']} · {item['bedrooms']} bedrooms · "
+            f"{item['size_sqft']:,} sqft · {item['type']}"
         )
-        st.markdown(f"### {_format_aed(listing.price_aed)} / {listing.period}")
-        st.write(listing.description)
-        st.write(" · ".join(listing.features))
+        st.write(item["description"])
 
 
-def _render_search() -> None:
-    st.subheader("Find a sample property")
-    st.caption(
-        "Filters run locally against eight illustrative records; they are not live inventory."
-    )
-    with st.form("listing-search"):
-        first, second = st.columns(2)
-        areas = sorted({item.area for item in DEMO_LISTINGS})
-        area = first.selectbox("Area", ["All areas", *areas])
-        transaction = second.selectbox("Looking to", ["Any", "Rent", "Buy"])
-        third, fourth = st.columns(2)
-        bedrooms = third.selectbox(
-            "Bedrooms", [0, 1, 2, 3, 4], format_func=lambda n: "Any" if n == 0 else str(n)
-        )
-        budget = fourth.number_input("Maximum budget in AED (0 = any)", min_value=0, step=25_000)
-        submitted = st.form_submit_button("Search sample homes", type="primary")
-
+def search_page() -> None:
+    st.subheader("Property search")
+    with st.form("search"):
+        left, right = st.columns(2)
+        area = left.selectbox("Area", ["Any", *AREAS])
+        transaction = right.selectbox("Rent or buy", ["Any", "rent", "buy"])
+        beds = left.selectbox("Bedrooms", ["Any", 0, 1, 2, 3, 4, 5])
+        budget = right.number_input("Maximum budget in AED", min_value=0, step=25000)
+        preferences = st.text_input("Preferences", placeholder="Quiet, near the metro")
+        submitted = st.form_submit_button("Search", type="primary")
     if submitted:
-        matches = [
-            listing
-            for listing in DEMO_LISTINGS
-            if _listing_matches(listing, area, transaction, bedrooms, int(budget))
-        ]
-        st.session_state["search_matches"] = [item.reference for item in matches]
+        result = api(
+            "POST",
+            "/api/listings/search",
+            json={
+                "area": None if area == "Any" else area,
+                "transaction": None if transaction == "Any" else transaction,
+                "bedrooms": None if beds == "Any" else beds,
+                "max_budget": int(budget) if budget else None,
+                "preferences": preferences,
+            },
+        )
+        if result is not None:
+            st.session_state["results"] = result
+    result = st.session_state.get("results")
+    if result:
+        if result["relaxed"]:
+            st.info(f"Search relaxed {result['relaxed']}.")
+        if not result["listings"]:
+            st.info("No matching properties. Try changing a filter.")
+        for item in result["listings"]:
+            listing_card(item)
 
-    shown_refs = st.session_state.get("search_matches")
-    if shown_refs is not None:
-        matches = [item for item in DEMO_LISTINGS if item.reference in shown_refs]
-        if not matches:
-            st.info("No sample records match those filters. Try changing one of them.")
-        for listing in matches:
-            _render_listing(listing)
 
-
-def _render_advisor_preview() -> None:
-    st.subheader("Try a text request")
-    st.info(
-        "Preview only: this chat uses simple local matching over synthetic sample homes. "
-        "It is not connected to an AI model, real listings, voice calls, or the knowledge base."
-    )
-    if "preview_messages" not in st.session_state:
-        st.session_state.preview_messages = []
-
-    for message in st.session_state.preview_messages:
+def advisor_page() -> None:
+    st.subheader("Advisor")
+    st.caption("Ask about a home or a Dubai property topic. Listings are synthetic.")
+    messages = st.session_state.setdefault("messages", [])
+    for message in messages:
         with st.chat_message(message["role"]):
-            st.write(message["content"])
-            if message.get("references"):
-                for listing in DEMO_LISTINGS:
-                    if listing.reference in message["references"]:
-                        _render_listing(listing)
-
+            st.write(message["text"])
     prompt = st.chat_input("Try: 2-bedroom apartment in Dubai Marina under 150k a year")
     if prompt:
-        st.session_state.preview_messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.write(prompt)
-
-        if re.search(r"\b(ejari|commission|dld|fee|mortgage|visa|legal)\b", prompt, re.I):
-            reply = (
-                "The verified Dubai property knowledge sources are not connected yet, "
-                "so I can’t give a grounded answer to that."
-            )
-            references: list[str] = []
-        else:
-            area, transaction, bedrooms, budget = _parse_demo_request(prompt)
-            matches = [
-                listing
-                for listing in DEMO_LISTINGS
-                if (area is None or listing.area.casefold() == area.casefold())
-                and listing.transaction == transaction
-                and (bedrooms is None or listing.bedrooms == bedrooms)
-                and (budget is None or listing.price_aed <= budget)
-            ][:3]
-            if matches:
-                reply = (
-                    f"I found {len(matches)} matching synthetic sample home(s) for this preview."
-                )
-                references = [item.reference for item in matches]
-            else:
-                reply = (
-                    "I couldn’t find a match in the small synthetic preview set. "
-                    "Try the filter search or change an area, bedroom count, or budget."
-                )
-                references = []
-
-        st.session_state.preview_messages.append(
-            {"role": "assistant", "content": reply, "references": references}
+        messages.append({"role": "user", "text": prompt})
+        result = api(
+            "POST",
+            "/api/advisor",
+            json={"text": prompt, "session_id": st.session_state.get("session_id")},
         )
-        with st.chat_message("assistant"):
-            st.write(reply)
-            for listing in DEMO_LISTINGS:
-                if listing.reference in references:
-                    _render_listing(listing)
+        if result:
+            st.session_state["session_id"] = result["session_id"]
+            messages.append({"role": "assistant", "text": result["text"]})
+            st.rerun()
+    if st.button("End conversation"):
+        session_id = st.session_state.get("session_id")
+        if session_id:
+            api("POST", f"/api/advisor/{session_id}/end")
+        st.session_state.pop("session_id", None)
+        st.session_state["messages"] = []
+        st.rerun()
+
+
+def viewing_page() -> None:
+    st.subheader("Viewing requests")
+    with st.form("viewing"):
+        listing_id = st.text_input("Listing reference", placeholder="SKY-0001")
+        day = st.date_input("Date")
+        hour = st.selectbox("Time", ["10:00", "12:00", "15:00", "17:00"])
+        name = st.text_input("Name")
+        phone = st.text_input("Phone number", placeholder="+971...")
+        consent = st.checkbox("I agree to save these contact details")
+        confirmed = st.checkbox("I confirm the listing, date, time, name and phone")
+        submitted = st.form_submit_button("Book viewing")
+    if submitted:
+        result = api(
+            "POST",
+            "/api/tools",
+            json={
+                "name": "book_viewing",
+                "arguments": {
+                    "listing_id": listing_id,
+                    "at": f"{day.isoformat()}T{hour}:00+04:00",
+                    "name": name,
+                    "phone": phone,
+                    "consent": consent,
+                    "confirmed": confirmed,
+                },
+            },
+        )
+        if isinstance(result, dict) and "id" in result:
+            st.success(f"Viewing booked. Reference {result['id']}")
+        elif result:
+            st.info(result)
+    rows = api("GET", "/api/viewings")
+    if rows:
+        st.dataframe(rows, use_container_width=True)
+        with st.form("change-viewing"):
+            identifier = st.text_input("Viewing reference")
+            action = st.selectbox("Action", ["cancel_viewing", "reschedule_viewing"])
+            new_day = st.date_input("New date")
+            new_hour = st.selectbox("New time", ["10:00", "12:00", "15:00", "17:00"])
+            confirm = st.checkbox("Confirm this change")
+            change = st.form_submit_button("Apply change")
+        if change:
+            result = api(
+                "POST",
+                "/api/tools",
+                json={
+                    "name": action,
+                    "arguments": {
+                        "viewing_id": identifier,
+                        "confirmed": confirm,
+                        "at": f"{new_day.isoformat()}T{new_hour}:00+04:00",
+                    },
+                },
+            )
+            st.write(result)
 
 
 def main() -> None:
     st.set_page_config(page_title="Skyline Properties Dubai", page_icon="🏙️", layout="wide")
     st.title("Skyline Properties Dubai")
-    st.caption("Property advisor preview · Local demo mode")
-
-    with st.sidebar:
-        st.header("Skyline")
-        st.write("Dubai property advisor")
-        st.divider()
-        st.success("Web interface is running")
-        st.warning("Listings, voice calls, and verified property guidance are not connected yet.")
-
-    overview, search, advisor = st.tabs(["Overview", "Property search", "Advisor preview"])
-    with overview:
-        first, second, third = st.columns(3)
-        first.metric("Voice calls", "Not connected")
-        second.metric("Live listings", "Not connected")
-        third.metric("Knowledge sources", "Not connected")
-        st.markdown("### What you can try here")
-        st.write(
-            "Explore a small set of synthetic homes, filter them by area and budget, "
-            "or try the rule-based text preview. This page is a UI demonstration; "
-            "it does not contact an agent or make bookings."
+    status = api("GET", "/api/status")
+    if status is None:
+        st.code(
+            "uv run uvicorn skyline.main:app --host 127.0.0.1 --port 8000 --app-dir src",
+            language="powershell",
         )
-
+        st.stop()
+    st.caption(
+        f"Provider mode {status['providers']} · Storage {status['storage']} · "
+        f"Search {status['search']} · Synthetic inventory"
+    )
+    overview, search, advisor, viewings, operations = st.tabs(
+        ["Overview", "Property search", "Advisor", "Viewings", "Operations"]
+    )
+    with overview:
+        st.write("Search properties, chat with the advisor, and manage viewing requests.")
+        calls = api("GET", "/api/calls") or []
+        leads = api("GET", "/api/leads") or []
+        bookings = api("GET", "/api/viewings") or []
+        one, two, three = st.columns(3)
+        one.metric("Conversations", len(calls))
+        two.metric("Leads", len(leads))
+        three.metric("Viewings", len(bookings))
     with search:
-        _render_search()
-
+        search_page()
     with advisor:
-        _render_advisor_preview()
+        advisor_page()
+    with viewings:
+        viewing_page()
+    with operations:
+        st.subheader("Conversation records")
+        calls = api("GET", "/api/calls") or []
+        intents = ["All", *sorted({call["intent"] for call in calls})]
+        intent = st.selectbox("Filter by intent", intents)
+        if intent != "All":
+            calls = [call for call in calls if call["intent"] == intent]
+        if calls:
+            daily: dict[str, int] = {}
+            for call in calls:
+                day = call["started_at"][:10]
+                daily[day] = daily.get(day, 0) + 1
+            st.bar_chart(
+                {"Date": list(daily), "Conversations": list(daily.values())},
+                x="Date",
+                y="Conversations",
+            )
+            for call in calls:
+                with st.expander(f"{call['started_at']} · {call['intent']} · {call['id']}"):
+                    st.write(call["summary"])
+                    st.json(call["transcript"])
+                    st.write("Sources", call["sources"])
+                    st.write("Metrics", call["metrics"])
+                    st.write("Lead score", call["lead_score"], call["lead_score_reason"])
+        else:
+            st.info("Conversations appear here after using the advisor.")
+        st.subheader("Leads")
+        st.write(api("GET", "/api/leads") or [])
 
 
 if __name__ == "__main__":
