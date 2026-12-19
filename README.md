@@ -6,19 +6,24 @@ local Media Streams simulator.
 
 ## Run locally
 
-Open PowerShell in the project directory.
+Open PowerShell in the project directory. The app uses live providers and
+PostgreSQL, Redis, and Qdrant, so start the databases before the app.
 
 ~~~powershell
 cd C:\Users\ASUS\OneDrive\Desktop\PropVoice
 uv sync --all-groups
+docker compose up -d postgres redis qdrant
 uv run python -m skyline.launch
 ~~~
 
-Open [http://127.0.0.1:8501](http://127.0.0.1:8501). Keep PowerShell open.
-Press Ctrl+C to stop both services. The API is at
+Then open [http://127.0.0.1:8501](http://127.0.0.1:8501). Keep PowerShell open.
+Press Ctrl+C to stop the API and console. The databases keep running until
+`docker compose stop`. The API is at
 [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
-The default mode uses local memory and mock providers and needs no API keys.
-Data in memory is lost when the API stops.
+The first start migrates the database, loads the 300 listings, and builds the
+search index with OpenAI embeddings. Listings, chats, and viewings stay in
+PostgreSQL. Advisor replies use OpenAI. Browser recordings use Deepgram.
+Sending a shortlist uses Twilio SMS. Those calls spend provider credit.
 
 If you need separate terminals, start the API with
 `uv run uvicorn skyline.main:app --host 127.0.0.1 --port 8000` and the
@@ -60,11 +65,14 @@ The application reads environment variables and the local `.env` file.
 select the Compose services. `API_URL` tells the console where to reach the API.
 Database URLs and provider keys are listed in `.env.example`.
 
-Live text, embedding, speech and SMS adapters are provided for configured
-provider accounts. Public phone ingress is currently disabled. The local
-Media Streams simulator exercises conversation and audio events using mock
-speech. A production phone connection still needs a separately completed
-provider ingress integration. No real calls have been verified.
+Live text, embedding, speech and SMS adapters run when `PROVIDER_MODE=live`
+and the matching keys are set. `POST /voice/incoming` returns Twilio stream
+instructions for `wss://PUBLIC_HOST/ws/media`. A real inbound call needs
+`PUBLIC_HOST` to be a public hostname that reaches this API, plus
+`TWILIO_PHONE_NUMBER`. The console voice tab still types or records in the
+browser. It does not dial out. Human transfer records the request and does
+not place a second call. `ANTHROPIC_API_KEY` and `ELEVENLABS_API_KEY` are
+unused.
 
 ## Data and evaluation
 
@@ -87,6 +95,6 @@ and the [demo script](docs/DEMO_SCRIPT.md).
 
 The property guides are illustrative and do not constitute legal advice.
 Consult Dubai Land Department or a qualified adviser for current requirements.
-The offline reranker is lexical. Live Cohere reranking is available when a
-key is configured. Real provider latency and quality have not been measured.
-The public phone connection and production readiness checks remain incomplete.
+Reranking stays lexical unless `COHERE_API_KEY` is set. A public phone
+hostname and a filled `TWILIO_PHONE_NUMBER` are still required before Twilio
+can deliver a live call to this machine.

@@ -1,23 +1,21 @@
 """Initialize the Compose services and start the API."""
 
 import asyncio
-from pathlib import Path
 
 import uvicorn
 from alembic import command
 from alembic.config import Config
 
 from skyline.core.config import get_settings
-from skyline.services import create_services
+from skyline.services import create_services, ensure_data
 
 
 async def initialize() -> None:
     settings = get_settings()
     services = await create_services(settings, initialize=False)
-    await services.seed()
     for attempt in range(20):
         try:
-            await services.ingest(Path(settings.data_dir))
+            await ensure_data(settings, services)
             return
         except Exception:
             if attempt == 19:

@@ -26,6 +26,7 @@ from skyline.providers.live import (
     StreamingTTS,
     WhisperSTT,
     media_payload,
+    transcribe_deepgram,
     transcribe_wav,
 )
 from skyline.services import elapsed_ms
@@ -37,14 +38,20 @@ router = APIRouter()
 async def transcribe_recording(request: Request) -> dict[str, str]:
     """Transcribe a WAV recording when live speech is configured."""
     settings = get_settings()
-    key = settings.openai_api_key.get_secret_value()
-    if settings.provider_mode != "live" or not key:
+    openai_key = settings.openai_api_key.get_secret_value()
+    deepgram_key = settings.deepgram_api_key.get_secret_value()
+    if settings.provider_mode != "live" or not (openai_key or deepgram_key):
         raise HTTPException(503, "Recording transcription requires live speech configuration.")
     audio = await request.body()
     if len(audio) > 20_000_000 or not (audio[:4] == b"RIFF" and audio[8:12] == b"WAVE"):
         raise HTTPException(400, "Please provide a WAV recording under 20 MB.")
     try:
-        return {"text": await transcribe_wav(key, audio)}
+        text = (
+            await transcribe_deepgram(deepgram_key, audio)
+            if deepgram_key
+            else await transcribe_wav(openai_key, audio)
+        )
+        return {"text": text}
     except httpx.HTTPError as exc:
         raise HTTPException(502, "Speech transcription is unavailable.") from exc
 
@@ -111,10 +118,8 @@ def voice_text(text: str) -> str:
 
 @router.post("/voice/incoming")
 async def incoming() -> Response:
-    """Return a local simulator's connection instructions."""
+    """Tell Twilio to open a media stream for this call."""
     settings = get_settings()
-    if settings.provider_mode == "live":
-        raise HTTPException(503, "Live phone ingress is not enabled in this build.")
     response = Element("Response")
     connect = SubElement(response, "Connect")
     SubElement(connect, "Stream", url=f"wss://{settings.public_host}/ws/media")
@@ -148,10 +153,7 @@ async def sentences(parts: AsyncIterator[str]) -> AsyncIterator[str]:
 
 @router.websocket("/ws/media")
 async def media_socket(socket: WebSocket) -> None:
-    """Run the offline media simulator over Twilio-shaped messages."""
-    if get_settings().provider_mode != "mock":
-        await socket.close(code=1008)
-        return
+    """Run a Twilio-shaped media stream with mock or live speech."""
     await socket.accept()
     advisor: Advisor = socket.app.state.advisor
     stt, tts = speech_providers()

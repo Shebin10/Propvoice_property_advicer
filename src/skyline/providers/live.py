@@ -173,6 +173,20 @@ class WhisperSTT:
                 yield SpeechEvent("final", text)
 
 
+async def transcribe_deepgram(key: str, audio: bytes) -> str:
+    """Transcribe a browser recording with Deepgram."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            "https://api.deepgram.com/v1/listen",
+            params={"model": "nova-3", "language": "en", "smart_format": "true"},
+            headers={"Authorization": f"Token {key}", "Content-Type": "audio/wav"},
+            content=audio,
+        )
+        response.raise_for_status()
+        channels = response.json()["results"]["channels"]
+        return str(channels[0]["alternatives"][0]["transcript"]).strip()
+
+
 async def transcribe_wav(key: str, audio: bytes) -> str:
     """Transcribe a browser recording in WAV format."""
     async with httpx.AsyncClient(timeout=30) as client:

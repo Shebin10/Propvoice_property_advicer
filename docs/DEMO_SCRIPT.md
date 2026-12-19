@@ -13,5 +13,6 @@
 7. Request a human advisor, then open Operations to show the transcript,
    source and timing records. End the conversation.
 
-For a real phone demonstration, the live phone entry point still needs to be
-completed and a Twilio number and provider accounts configured.
+For a real phone demonstration, set `PUBLIC_HOST` to a public address that
+forwards to port 8000, set `TWILIO_PHONE_NUMBER`, and point the Twilio number
+at `POST /voice/incoming`.

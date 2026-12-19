@@ -100,15 +100,20 @@ class TwilioSmsSender(SmsSender):
         self.settings = settings
 
     async def send(self, phone: str, body: str) -> str:
+        if not self.settings.twilio_phone_number:
+            return "SMS was not sent because TWILIO_PHONE_NUMBER is not set."
         sid = self.settings.twilio_account_sid
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(
-                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-                auth=(sid, self.settings.twilio_auth_token.get_secret_value()),
-                data={"From": self.settings.twilio_phone_number, "To": phone, "Body": body},
-            )
-            response.raise_for_status()
-            return str(response.json()["sid"])
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                response = await client.post(
+                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+                    auth=(sid, self.settings.twilio_auth_token.get_secret_value()),
+                    data={"From": self.settings.twilio_phone_number, "To": phone, "Body": body},
+                )
+                response.raise_for_status()
+                return str(response.json()["sid"])
+        except httpx.HTTPError:
+            return "SMS was not sent because Twilio rejected the request."
 
 
 class ToolExecutor:
@@ -198,7 +203,12 @@ class ToolExecutor:
             )
             return await self.sms.send(args.phone, body)
         if request.name == "transfer_to_human":
-            return {"handoff": True, "reason": args.reason}
+            return {
+                "handoff": True,
+                "reason": args.reason or "Caller requested a person",
+                "call_placed": False,
+                "detail": "Recorded only. TWILIO_PHONE_NUMBER is not set.",
+            }
         return {"ended": True}
 
 
@@ -293,7 +303,7 @@ class Advisor:
             return f"May I send the shortlist by SMS to {pending['phone']}?"
         if stage == "sms_confirm":
             if lower in {"yes", "yes please", "confirm"}:
-                await self.tools.execute(
+                result = await self.tools.execute(
                     ToolRequest(
                         name="send_sms_summary",
                         arguments={
@@ -305,6 +315,8 @@ class Advisor:
                 )
                 state.call.tools.append("send_sms_summary")
                 pending.clear()
+                if isinstance(result, str) and result.startswith("SMS was not sent"):
+                    return result
                 return "The shortlist has been sent by SMS."
             pending.clear()
             return "I will not send an SMS."
@@ -354,8 +366,12 @@ class Advisor:
         elif any(word in lower for word in ("human", "agent please", "person", "transfer")):
             handoff = True
             state.call.handoff = True
+            state.call.handoff_reason = text
             state.call.tools.append("transfer_to_human")
-            response = "I can arrange a handoff to a human advisor."
+            response = (
+                "I recorded a request for a human advisor. "
+                "No call is placed while the Twilio number is unset."
+            )
         elif any(
             phrase in lower
             for phrase in (
@@ -375,6 +391,8 @@ class Advisor:
             response = "I am not sure about that specific outcome. I can connect you to an advisor."
             handoff = True
             state.call.handoff = True
+            state.call.handoff_reason = text
+            state.call.handoff_reason = text
         elif any(
             word in lower
             for word in (
@@ -541,60 +559,78 @@ class Advisor:
             )
         output: list[str] = []
         first_ms = 0.0
-        for _ in range(5):
-            calls = []
-            round_text = ""
-            async for event in model.stream(messages, tools):
-                if event.text:
-                    if not output:
-                        first_ms = elapsed_ms(started)
-                    output.append(event.text)
-                    round_text += event.text
-                    yield event.text
-                if event.call_id:
-                    calls.append(event)
-            if not calls:
-                break
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": round_text or None,
-                    "tool_calls": [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {"name": call.name, "arguments": call.arguments},
-                        }
-                        for call in calls
-                    ],
-                }
-            )
-            for call in calls:
-                try:
-                    request = ToolRequest.model_validate(
-                        {"name": call.name, "arguments": json.loads(call.arguments or "{}")}
-                    )
-                    result = await self.tools.execute(request)
-                    state.call.tools.append(request.name)
-                    if isinstance(result, SearchResult):
-                        state.shortlist = [item.id for item in result.listings]
-                        state.call.intent = "property_search"
-                    if isinstance(result, list) and result and isinstance(result[0], Evidence):
-                        state.call.sources.extend(
-                            f"{e.section.id} · {e.section.source}" for e in result
+        try:
+            for _ in range(5):
+                calls = []
+                round_text = ""
+                async for event in model.stream(messages, tools):
+                    if event.text:
+                        if not output:
+                            first_ms = elapsed_ms(started)
+                        output.append(event.text)
+                        round_text += event.text
+                        yield event.text
+                    if event.call_id:
+                        calls.append(event)
+                if not calls:
+                    break
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": round_text or None,
+                        "tool_calls": [
+                            {
+                                "id": call.call_id,
+                                "type": "function",
+                                "function": {"name": call.name, "arguments": call.arguments},
+                            }
+                            for call in calls
+                        ],
+                    }
+                )
+                for call in calls:
+                    try:
+                        request = ToolRequest.model_validate(
+                            {"name": call.name, "arguments": json.loads(call.arguments or "{}")}
                         )
-                        state.call.intent = "knowledge"
-                    if request.name == "transfer_to_human":
-                        state.call.handoff = True
-                    payload = json.dumps(
-                        result,
-                        default=lambda obj: (
-                            obj.model_dump(mode="json") if isinstance(obj, BaseModel) else str(obj)
-                        ),
+                        result = await self.tools.execute(request)
+                        state.call.tools.append(request.name)
+                        if isinstance(result, SearchResult):
+                            state.shortlist = [item.id for item in result.listings]
+                            state.call.intent = "property_search"
+                        if isinstance(result, list) and result and isinstance(result[0], Evidence):
+                            state.call.sources.extend(
+                                f"{e.section.id} · {e.section.source}" for e in result
+                            )
+                            state.call.intent = "knowledge"
+                        if request.name == "transfer_to_human":
+                            state.call.handoff = True
+                            if isinstance(result, dict):
+                                state.call.handoff_reason = str(
+                                    result.get("reason") or "Caller requested a person"
+                                )
+                        payload = json.dumps(
+                            result,
+                            default=lambda obj: (
+                                obj.model_dump(mode="json")
+                                if isinstance(obj, BaseModel)
+                                else str(obj)
+                            ),
+                        )
+                    except (ValueError, TypeError) as exc:
+                        payload = json.dumps({"error": str(exc)})
+                    messages.append(
+                        {"role": "tool", "tool_call_id": call.call_id, "content": payload}
                     )
-                except (ValueError, TypeError) as exc:
-                    payload = json.dumps({"error": str(exc)})
-                messages.append({"role": "tool", "tool_call_id": call.call_id, "content": payload})
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429:
+                raise
+            notice = (
+                "OpenAI has no credits left on this API key, so I cannot write a live answer. "
+                "Property search still works. Add credits in the OpenAI billing page, then restart."
+            )
+            output.append(notice)
+            yield notice
         response = "".join(output)
         state.call.transcript.append(TranscriptLine(role="advisor", text=response))
         state.call.criteria = state.criteria

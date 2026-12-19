@@ -1,5 +1,6 @@
 """FastAPI application and conversation endpoints."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,15 +12,40 @@ from skyline.agent import Advisor, Message, Reply, ToolRequest
 from skyline.core.config import get_settings
 from skyline.core.logging import configure_logging
 from skyline.domain import CallRecord, Criteria, Evidence, Lead, Listing, SearchResult, Viewing
-from skyline.services import Services, create_services
+from skyline.services import Services, create_services, ensure_data
 from skyline.voice import router as voice_router
+
+
+def migrate() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    command.upgrade(Config("alembic.ini"), "head")
+
+
+async def migrate_when_ready() -> None:
+    """Wait while PostgreSQL is still starting, then migrate."""
+    for attempt in range(30):
+        try:
+            await asyncio.to_thread(migrate)
+            return
+        except OSError as exc:
+            if attempt == 29:
+                raise SystemExit(
+                    "PostgreSQL refused the connection on localhost:5432. "
+                    "Start Docker Desktop, then run: docker compose up -d postgres redis qdrant"
+                ) from exc
+            await asyncio.sleep(2)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
-    services = await create_services(settings)
+    if settings.storage_mode == "postgres":
+        await migrate_when_ready()
+    services = await create_services(settings, initialize=False)
+    await ensure_data(settings, services)
     app.state.services = services
     app.state.advisor = Advisor(services, settings)
     yield
@@ -52,13 +78,21 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/api/status")
-async def status() -> dict[str, str]:
+async def status(request: Request) -> dict[str, str]:
     settings = get_settings()
+    phone_ready = bool(settings.twilio_phone_number)
     return {
         "providers": settings.provider_mode,
         "storage": settings.storage_mode,
         "search": settings.search_mode,
+        "embeddings": services(request).embedding,
         "knowledge": str(Path(settings.data_dir).name),
+        "sms": "ready" if phone_ready else "missing_number",
+        "phone": (
+            "ready"
+            if phone_ready and "localhost" not in settings.public_host
+            else "missing_number"
+        ),
     }
 
 

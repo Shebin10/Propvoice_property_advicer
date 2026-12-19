@@ -5,7 +5,6 @@ from typing import Any
 
 import httpx
 import streamlit as st
-from streamlit.components.v1 import html
 
 from skyline.catalog import AREAS
 from skyline.core.config import get_settings
@@ -19,6 +18,16 @@ def api(method: str, path: str, **kwargs: Any) -> Any:
         )
         response.raise_for_status()
         return response.json()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict) and "detail" in body:
+                detail = str(body["detail"])
+        except ValueError:
+            pass
+        st.error(detail or f"The API returned {exc.response.status_code}.")
+        return None
     except (httpx.HTTPError, ValueError) as exc:
         st.error(f"Could not reach the Skyline API. Start it on port 8000. ({type(exc).__name__})")
         return None
@@ -29,10 +38,14 @@ def listing_card(item: dict[str, Any]) -> None:
         st.subheader(item["title"])
         period = " / year" if item["transaction"] == "rent" else ""
         st.markdown(f"**AED {item['price_aed']:,}{period}**")
+        furnished = "furnished" if item["furnished"] else "unfurnished"
         st.caption(
             f"{item['id']} · {item['area']} · {item['bedrooms']} bedrooms · "
-            f"{item['size_sqft']:,} sqft · {item['type']}"
+            f"{item['bathrooms']} bathrooms · {item['size_sqft']:,} sqft · "
+            f"{item['type']} · {furnished}"
         )
+        amenities = ", ".join(item.get("amenities") or []) or "None listed"
+        st.write(f"{item['view']} view · floor {item['floor']} · {amenities}")
         st.write(item["description"])
 
 
@@ -43,7 +56,9 @@ def search_page() -> None:
         area = left.selectbox("Area", ["Any", *AREAS])
         transaction = right.selectbox("Rent or buy", ["Any", "rent", "buy"])
         beds = left.selectbox("Bedrooms", ["Any", 0, 1, 2, 3, 4, 5])
-        budget = right.number_input("Maximum budget in AED", min_value=0, step=25000)
+        kind = right.selectbox("Type", ["Any", "apartment", "villa", "townhouse", "studio"])
+        budget = left.number_input("Maximum budget in AED", min_value=0, step=25000)
+        furnished = right.selectbox("Furnishing", ["Any", "furnished", "unfurnished"])
         preferences = st.text_input("Preferences", placeholder="Quiet, near the metro")
         submitted = st.form_submit_button("Search", type="primary")
     if submitted:
@@ -54,6 +69,8 @@ def search_page() -> None:
                 "area": None if area == "Any" else area,
                 "transaction": None if transaction == "Any" else transaction,
                 "bedrooms": None if beds == "Any" else beds,
+                "type": None if kind == "Any" else kind,
+                "furnished": None if furnished == "Any" else furnished == "furnished",
                 "max_budget": int(budget) if budget else None,
                 "preferences": preferences,
             },
@@ -117,7 +134,9 @@ def playback_button(text: str) -> None:
 
 def voice_page(provider_mode: str) -> None:
     st.subheader("Voice demo")
-    st.caption("Try a browser conversation. This does not place or receive a Twilio call.")
+    st.caption(
+        "Type a message, or record one. Recordings go to Deepgram. This tab does not dial a phone."
+    )
     if not st.session_state.get("voice_active", False):
         if st.button("Start voice session"):
             st.session_state["voice_active"] = True

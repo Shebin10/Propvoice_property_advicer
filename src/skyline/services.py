@@ -8,6 +8,8 @@ from skyline.core.config import Settings
 from skyline.domain import Criteria, SearchResult
 from skyline.rag import (
     CohereReranker,
+    Embedder,
+    EmbeddingQuotaError,
     HashEmbedder,
     Index,
     KnowledgeService,
@@ -51,12 +53,18 @@ class ListingService:
 
 class Services:
     def __init__(
-        self, store: Store, index: Index, knowledge: KnowledgeService, listings: ListingService
+        self,
+        store: Store,
+        index: Index,
+        knowledge: KnowledgeService,
+        listings: ListingService,
+        embedding: str,
     ) -> None:
         self.store = store
         self.index = index
         self.knowledge = knowledge
         self.listings = listings
+        self.embedding = embedding
 
     async def seed(self) -> None:
         await self.store.seed(synthetic_listings())
@@ -83,11 +91,7 @@ async def create_services(settings: Settings, initialize: bool = True) -> Servic
         if settings.storage_mode == "postgres"
         else MemoryStore()
     )
-    embedder = (
-        OpenAIEmbedder(settings.openai_api_key.get_secret_value(), settings.embedding_model)
-        if settings.provider_mode == "live"
-        else HashEmbedder()
-    )
+    embedder = await choose_embedder(settings)
     index: Index = (
         QdrantIndex(settings.qdrant_url, embedder)
         if settings.search_mode == "qdrant"
@@ -100,11 +104,46 @@ async def create_services(settings: Settings, initialize: bool = True) -> Servic
     )
     sections = load_sections(Path(settings.data_dir) / "docs")
     knowledge = KnowledgeService(sections, index, reranker)
-    services = Services(store, index, knowledge, ListingService(store, index, reranker))
-    if initialize and settings.search_mode == "memory":
-        await services.seed()
-        await services.ingest(Path(settings.data_dir))
+    embedding = "openai" if isinstance(embedder, OpenAIEmbedder) else "local"
+    services = Services(store, index, knowledge, ListingService(store, index, reranker), embedding)
+    if initialize:
+        await ensure_data(settings, services)
     return services
+
+
+async def choose_embedder(settings: Settings) -> Embedder:
+    """Use OpenAI vectors when the account can pay for them."""
+    if settings.provider_mode != "live":
+        return HashEmbedder()
+    live = OpenAIEmbedder(settings.openai_api_key.get_secret_value(), settings.embedding_model)
+    try:
+        await live.embed(["ready"])
+    except EmbeddingQuotaError:
+        print(
+            "OpenAI has no credits left. Search is using the local index until billing is added.",
+            flush=True,
+        )
+        return HashEmbedder()
+    return live
+
+
+async def ensure_data(settings: Settings, services: Services) -> None:
+    """Load listings and search data when this process is missing them."""
+    if settings.storage_mode == "postgres":
+        if not await services.store.listings(Criteria()):
+            await services.seed()
+    else:
+        await services.seed()
+    if settings.search_mode == "qdrant":
+        index = services.index
+        if not isinstance(index, QdrantIndex):
+            return
+        name = index.collection_name("listings")
+        if await index.client.collection_exists(name):
+            info = await index.client.get_collection(name)
+            if info.points_count:
+                return
+    await services.ingest(Path(settings.data_dir))
 
 
 def elapsed_ms(start: float) -> float:

@@ -39,8 +39,21 @@ def test_simulated_media_stream() -> None:
     assert "clear" in events
 
 
+def test_live_phone_webhook_returns_stream(monkeypatch: Any) -> None:
+    settings = Settings(provider_mode="live", public_host="example.test")
+    monkeypatch.setattr(voice, "get_settings", lambda: settings)
+    with TestClient(app) as client:
+        response = client.post("/voice/incoming")
+    assert response.status_code == 200
+    assert "wss://example.test/ws/media" in response.text
+
+
 def test_browser_recording_transcription(monkeypatch: Any) -> None:
-    settings = Settings(provider_mode="live", openai_api_key=SecretStr("example"))
+    settings = Settings(
+        provider_mode="live",
+        openai_api_key=SecretStr("example"),
+        deepgram_api_key=SecretStr(""),
+    )
     monkeypatch.setattr(voice, "get_settings", lambda: settings)
 
     async def transcribe(key: str, audio: bytes) -> str:

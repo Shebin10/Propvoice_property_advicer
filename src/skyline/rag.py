@@ -1,5 +1,6 @@
 """Section aware document ingestion and hybrid retrieval."""
 
+import asyncio
 import math
 import re
 import zlib
@@ -81,6 +82,10 @@ class HashEmbedder:
         return result
 
 
+class EmbeddingQuotaError(Exception):
+    """The embedding account has no remaining credits."""
+
+
 class OpenAIEmbedder:
     dimension = 1536
 
@@ -89,14 +94,27 @@ class OpenAIEmbedder:
         self.model = model
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        delay = 2.0
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                "https://api.openai.com/v1/embeddings",
-                headers={"Authorization": f"Bearer {self.key}"},
-                json={"model": self.model, "input": list(texts), "dimensions": self.dimension},
-            )
-            response.raise_for_status()
-            return [item["embedding"] for item in response.json()["data"]]
+            for attempt in range(6):
+                response = await client.post(
+                    "https://api.openai.com/v1/embeddings",
+                    headers={"Authorization": f"Bearer {self.key}"},
+                    json={"model": self.model, "input": list(texts), "dimensions": self.dimension},
+                )
+                if response.status_code == 429:
+                    exhausted = "insufficient_quota" in response.text
+                    exhausted = exhausted or "credit_balance_exhausted" in response.text
+                    if exhausted:
+                        raise EmbeddingQuotaError(response.text)
+                    if attempt == 5:
+                        response.raise_for_status()
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 30)
+                    continue
+                response.raise_for_status()
+                return [item["embedding"] for item in response.json()["data"]]
+        raise RuntimeError("Embedding request was not completed.")
 
 
 class Reranker(Protocol):

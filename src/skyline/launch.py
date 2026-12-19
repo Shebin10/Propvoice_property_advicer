@@ -26,7 +26,7 @@ def main() -> None:
     )
     ui: subprocess.Popen[bytes] | None = None
     try:
-        for _ in range(60):
+        for _ in range(360):
             if api.poll() is not None:
                 raise SystemExit("The API stopped. Check the messages above for details.")
             try:

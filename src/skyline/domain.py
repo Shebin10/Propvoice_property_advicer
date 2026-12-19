@@ -91,6 +91,7 @@ class CallRecord(BaseModel):
     lead_score_reason: str = "No property requirements recorded"
     viewings_booked: int = 0
     handoff: bool = False
+    handoff_reason: str = ""
 
 
 class Viewing(BaseModel):
